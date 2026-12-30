@@ -1,13 +1,19 @@
 # Flint Sync
 
+> [!WARNING]
+> **This is an early version and comes without any guarantee.** It may contain mistakes that damage or delete notes. You use it at your own risk.
+>
+> - Keep a separate backup of your vault, and try the plugin on a copy first.
+> - The encryption uses well-known methods (AES-256-GCM and Argon2id), but no independent expert has reviewed this plugin.
+> - The server runs in your own Cloudflare account. You are responsible for that account and for any costs there.
+> - Flint Sync is not made or endorsed by Obsidian or Cloudflare.
+
 Keeps an Obsidian vault the same on all your devices, through a server of your own. Notes and files are encrypted on your device before they are sent, so nobody else can read them, including Cloudflare, where the server runs.
 
 - **Your own server.** The plugin creates it in your Cloudflare account in a few minutes. The free plan is enough.
 - **Fast.** Changes reach your other open devices within seconds.
 - **Careful.** Nothing is written to your vault before it has arrived whole and passed its check. Versions that were replaced or deleted stay in a recovery folder for 30 days.
 - **Also in a browser.** Your server has a website, [Flint](https://github.com/teimuri/flint-notes), where you can read and edit the same notes.
-
-This is an early version. **Keep a backup of your vault.** The encryption uses well-known methods (AES-256-GCM and Argon2id), but no independent expert has reviewed this plugin.
 
 ## Install
 
