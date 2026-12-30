@@ -57,7 +57,7 @@ export class CreateModal extends Modal {
     const found = await cloudflare.look(account.id);
     if (!this.open_) return;
     const next = () => { if (found.subdomain) this.build(cloudflare, account, server, choice, found.subdomain); else this.name(cloudflare, account, server, choice); };
-    if (found.vault && found.subdomain) this.taken(vaultHost(server.pack.name, found.subdomain));
+    if (found.vault && found.host) this.taken(found.host);
     else if (found.others) this.full(found, next);
     else next();
   }
@@ -72,8 +72,8 @@ export class CreateModal extends Modal {
       .addButton((b) => b.setButtonText('Use another account').setCta().onClick(() => this.key()));
   }
   private name(cloudflare: Cloudflare, account: CloudflareAccount, server: ServerPackage, choice: KeyChoice, wanted = suggestSubdomain(), problem = ''): void {
-    const el = this.screen('Choose an address', "You'll type it once on each of your devices. Anyone could see this name, but not your notes.");
-    const words = () => (validSubdomain(wanted) ? `Your server will be at ${vaultHost(server.pack.name, wanted)}` : 'Use only letters, digits and hyphens.');
+    const el = this.screen('Choose an address', "You'll type it once on each of your devices. A random code is added, so nobody finds your server by guessing.");
+    const words = () => (validSubdomain(wanted) ? `Your server will be at ${vaultHost(server.pack.codes ? `${server.pack.name}-…` : server.pack.name, wanted)}` : 'Use only letters, digits and hyphens.');
     const row = new Setting(el).setName('Name').setDesc(words()).addText((t) => t.setValue(wanted).onChange((v) => { wanted = v.trim().toLowerCase(); row.setDesc(words()); }));
     if (problem) line(el, problem);
     action(el, 'Create my server', async () => { if (validSubdomain(wanted)) this.build(cloudflare, account, server, choice, wanted); else throw new Error(words()); });

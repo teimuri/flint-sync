@@ -4,8 +4,10 @@ import { AskModal, FirstSyncModal, describe } from './dialogs';
 import { Engine } from './engine/engine';
 import { isHidden } from './engine/paths';
 import { type State, type Status, Runner } from './engine/runner';
-import { type Account, FlintServer, type Http, connect, keyOfAccount } from './engine/server';
-import { deviceId, loadAccount, loadCloudflareKey, loadNewServer, saveAccount, saveCloudflareKey, saveNewServer } from './secrets';
+import { type Account, FlintServer, type Http, connect, keyOfAccount, parse, send, serverAddress } from './engine/server';
+import type { StatusResponse } from '../../shared/api';
+import { sameOwner } from '../../src/lib/cloudflare';
+import { deviceId, loadAccount, loadCloudflareKey, loadNewServer, loadNextAddress, saveAccount, saveCloudflareKey, saveNewServer, saveNextAddress } from './secrets';
 import { SettingsTab } from './settings';
 import type { NewServer } from './setup/newVault';
 import { type Newest, newestServer } from './setup/package';
@@ -41,6 +43,8 @@ export default class FlintSyncPlugin extends Plugin {
   set newServer(server: NewServer | null) { saveNewServer(this.app, server); }
   get cloudflareKey(): string | null { return loadCloudflareKey(this.app); }
   set cloudflareKey(key: string | null) { saveCloudflareKey(this.app, key); }
+  get nextAddress(): string | null { return loadNextAddress(this.app); }
+  set nextAddress(name: string | null) { saveNextAddress(this.app, name); }
   private found: { at: number; newest: Promise<Newest> } | null = null;
   /** The newest version of the server. Asks again after 10 minutes. */
   newest(): Promise<Newest> {
@@ -64,6 +68,7 @@ export default class FlintSyncPlugin extends Plugin {
     this.bar = this.addStatusBarItem();
     this.addCommand({ id: 'sync-now', name: 'Sync now', callback: () => this.syncNow() });
     this.addCommand({ id: 'pause', name: 'Pause or continue syncing', callback: () => void this.setPaused(!this.paused) });
+    this.registerObsidianProtocolHandler('flint-sync', (p) => void this.invited(p.server ?? ''));
     this.show();
 
     // Before this moment Obsidian is still reading the vault, and files it has not reached yet would look deleted.
@@ -134,6 +139,42 @@ export default class FlintSyncPlugin extends Plugin {
     new FirstSyncModal(this.app, here, there, (yes) => {
       if (yes) { this.app.saveLocalStorage(READY, account.vaultId); void this.begin(); } else void this.signOut();
     }).open();
+  }
+
+  /**
+   * The same server at a new address. No password is needed, because everything else stays the same.
+   * Only an address of the same Cloudflare account is accepted, so nobody can lead a device to a server of their own.
+   */
+  async follow(typed: string): Promise<void> {
+    const { account } = this;
+    if (!account) throw new Error('This device is not connected yet.');
+    const server = serverAddress(typed);
+    if (server === account.server) return;
+    if (!sameOwner(server, account.server)) throw new Error('This address belongs to a different Cloudflare account. To use another server, disconnect first.');
+    const status = parse<StatusResponse>(await send(http, server, '', 'GET', 'status'));
+    if (!status.initialized || status.vaultId !== account.vaultId) throw new Error('These are not the notes this device was connected to. To use another server, disconnect first.');
+    await this.end();
+    this.account = { ...account, server };
+    this.saved.server = server;
+    await this.saveData(this.saved);
+    saveAccount(this.app, this.account);
+    await this.begin();
+  }
+
+  /** Someone scanned the code that another device showed. */
+  private async invited(server: string): Promise<void> {
+    try {
+      const url = serverAddress(server);
+      if (this.account) {
+        if (url !== this.account.server) await this.follow(url);
+        new Notice('Flint Sync: this device uses the address of your server.', 10_000);
+        return;
+      }
+      if (!/^[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/.test(new URL(url).host)) throw new Error('This is not the address of a Flint server.');
+      this.saved.server = url;
+      await this.saveData(this.saved);
+      new Notice(`Flint Sync: the address ${new URL(url).host} is filled in. Open the settings of Flint Sync and enter your Master Password.`, 20_000);
+    } catch (err) { new Notice(`Flint Sync: ${err instanceof Error ? err.message : String(err)}`, 15_000); }
   }
 
   /** Forgets the key and what was synced. All files stay. */

@@ -35,7 +35,7 @@ Turn off Obsidian Sync, iCloud and any other sync for the vault first. Two at th
 4. Press **Open the key page**. On Cloudflare, press **Continue to summary**, **Create Token** and **Copy**. Paste the key into the plugin.
 5. Choose a Master Password and **download the recovery key**. If you lose both, nobody can open your notes on the server.
 
-**On your other devices,** install the plugin and connect with the address of your server and your Master Password.
+**On your other devices,** install the plugin and connect with the address of your server and your Master Password. **Show address** in the settings shows the address and a code to scan with a phone.
 
 ## Good to know
 
@@ -44,6 +44,7 @@ Turn off Obsidian Sync, iCloud and any other sync for the vault first. Two at th
 - When many files disappear at once, the plugin asks before it deletes them elsewhere.
 - It does not sync `.obsidian` (settings, themes and plugins), other hidden files, and files over 100 MB.
 - The settings say when a newer version of your server is ready. **Update** installs it, and your notes are not touched.
+- The address of your server has a random code in it, so nobody finds it by guessing. **Get a new address** in the settings replaces it. Your notes stay where they are, and your other devices only need the new address.
 - On a computer, everything goes through the proxy of your system if there is one. A proxy that asks for a password does not work.
 
 ## What it connects to

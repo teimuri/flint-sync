@@ -55,6 +55,7 @@ declare module 'obsidian' {
     addRibbonIcon(icon: string, title: string, callback: () => void): HTMLElement;
     addCommand(command: { id: string; name: string; callback: () => void }): void;
     addSettingTab(tab: PluginSettingTab): void;
+    registerObsidianProtocolHandler(action: string, handler: (params: { action: string; server?: string }) => void): void;
   }
   export class PluginSettingTab { constructor(app: App, plugin: Plugin); app: App; containerEl: HTMLElement; display(): void; hide(): void }
   export class Modal { constructor(app: App); app: App; contentEl: HTMLElement; titleEl: HTMLElement; open(): void; close(): void; onOpen(): void; onClose(): void }

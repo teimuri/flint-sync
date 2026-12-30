@@ -9,6 +9,8 @@ import { ask, native } from './native';
 export interface Package {
   version: string;
   name: string;
+  /** This version finds its server under a name with a random code, too. Older ones would build a second server under the plain name. */
+  codes?: boolean;
   compatibilityDate: string;
   compatibilityFlags: string[];
   vars: Record<string, string>;
@@ -23,6 +25,8 @@ export interface Account { id: string; name: string }
 export interface Found {
   /** The first word of the account's workers.dev address, if it has one. */
   subdomain: string | null;
+  /** Where the server is, if there is one. */
+  host: string | null;
   /** The ID of the vault in it, if there is one. */
   vault: string | null;
   /** Databases that belong to something else. They count towards the free plan's 10. */
@@ -75,9 +79,23 @@ const BUCKET = { name: 'flint-files', binding: 'FILES' };
 const HOST = 'workers.dev';
 export const vaultHost = (name: string, subdomain: string): string => `${name}.${subdomain}.${HOST}`;
 export const validSubdomain = (name: string): boolean => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name);
-export function suggestSubdomain(): string {
-  const letters = 'abcdefghjkmnpqrstuvwxyz23456789';
-  return `notes-${[...crypto.getRandomValues(new Uint8Array(5))].map((n) => letters[n % letters.length]).join('')}`;
+// Without letters and digits that look alike.
+const LETTERS = 'abcdefghjkmnpqrstuvwxyz23456789';
+function randomLetters(count: number): string {
+  let out = '';
+  // Leaving out the highest numbers makes every letter equally likely.
+  while (out.length < count) for (const n of crypto.getRandomValues(new Uint8Array(count))) if (n < 248 && out.length < count) out += LETTERS[n % LETTERS.length];
+  return out;
+}
+export const suggestSubdomain = (): string => `notes-${randomLetters(5)}`;
+/** The code in a server's name keeps strangers from finding it by guessing. */
+const CODE_LENGTH = 10;
+const newName = (name: string): string => `${name}-${randomLetters(CODE_LENGTH)}`;
+const isServerName = (text: string, name: string): boolean => text === name || (text.startsWith(`${name}-`) && new RegExp(`^[${LETTERS}]{${CODE_LENGTH}}$`).test(text.slice(name.length + 1)));
+/** Whether two addresses belong to the same Cloudflare account. Nobody else can put anything under its part of workers.dev. */
+export function sameOwner(a: string, b: string): boolean {
+  const owner = (text: string) => { try { const u = new URL(text); return u.protocol === 'https:' ? /^[a-z0-9-]+\.([a-z0-9-]+\.workers\.dev)$/.exec(u.host)?.[1] : undefined; } catch { return undefined; } };
+  return !!owner(a) && owner(a) === owner(b);
 }
 /** Turns what a person types into a full address: "sara", "flint-notes.sara.workers.dev" or a whole link. */
 export function readAddress(text: string, name = 'flint-notes'): string | null {
@@ -151,9 +169,19 @@ export class Cloudflare {
     return this.call('POST', `/accounts/${account}/d1/database/${database}/query`, { sql });
   }
   /** The uploaded server program, if there is one, and how far its live-connection storage has been set up. */
-  private async program(account: string): Promise<{ migration_tag?: string } | null> {
-    const found = await this.orNone(this.call<{ default_environment?: { script?: { migration_tag?: string } } }>('GET', `/accounts/${account}/workers/services/${this.pack.name}`), 10007, 10090);
+  private async program(account: string, name: string): Promise<{ migration_tag?: string } | null> {
+    const found = await this.orNone(this.call<{ default_environment?: { script?: { migration_tag?: string } } }>('GET', `/accounts/${account}/workers/services/${name}`), 10007, 10090);
     return found ? found.default_environment?.script ?? {} : null;
+  }
+  /** The names of the Flint servers in this account. More than one only while an address is being replaced. */
+  private async servers(account: string): Promise<string[]> {
+    const all = await this.call<{ id: string }[]>('GET', `/accounts/${account}/workers/scripts`);
+    return all.map((s) => s.id).filter((id) => isServerName(id, this.pack.name));
+  }
+  /** The one meant by the address `at`. Without it, the one with a code. */
+  private pick(names: string[], at?: string): string | null {
+    const host = at?.replace(/^https?:\/\//, '');
+    return names.find((n) => host?.startsWith(`${n}.`)) ?? names.find((n) => n !== this.pack.name) ?? names[0] ?? null;
   }
   private subdomain(account: string): Promise<{ subdomain: string } | null> {
     return this.orNone(this.call<{ subdomain: string }>('GET', `/accounts/${account}/workers/subdomain`), 10007);
@@ -167,24 +195,32 @@ export class Cloudflare {
     return rows?.results[0]?.vault_id ?? null;
   }
 
-  async look(account: string): Promise<Found> {
-    const [databases, program, address] = await Promise.all([this.databases(account), this.program(account), this.subdomain(account)]);
+  /** `at` is the address in use, if it is known. */
+  async look(account: string, at?: string): Promise<Found> {
+    const [databases, servers, address] = await Promise.all([this.databases(account), this.servers(account), this.subdomain(account)]);
     const names = new Set(this.pack.databases.map((d) => d.name));
     const ours = databases.filter((d) => names.has(d.name));
-    if (program && !ours.length) throw new Error(`This Cloudflare account already has a Worker called "${this.pack.name}" that Flint did not make. Rename it, or use another account.`);
-    return { subdomain: address?.subdomain ?? null, vault: await this.vaultIn(account, ours), others: databases.length - ours.length };
+    const name = this.pick(servers, at);
+    if (name && !ours.length) throw new Error(`This Cloudflare account already has a Worker called "${name}" that Flint did not make. Rename it, or use another account.`);
+    return { subdomain: address?.subdomain ?? null, host: name && address ? vaultHost(name, address.subdomain) : null, vault: await this.vaultIn(account, ours), others: databases.length - ours.length };
   }
 
   /**
    * Creates the server, finishes a half-done one, or updates one that is in use.
    * `r2` decides where new attachments go. Leave it out to keep what the server uses now. Files that are already stored stay within reach either way.
+   * `at` is the address of the server that is meant, if it is known.
    * Returns its address, and the one-time code that lets this app and nobody else create the vault (nothing if there already is a vault).
    */
-  async build(account: string, wanted: string, report: (step: Step, done: number, total: number) => void, r2?: boolean): Promise<{ url: string; code: string | null; freshAddress: boolean }> {
+  async build(account: string, wanted: string, report: (step: Step, done: number, total: number) => void, r2?: boolean, at?: string): Promise<{ url: string; code: string | null; freshAddress: boolean }> {
+    return this.make(account, wanted, report, r2, async () => this.pick(await this.servers(account), at) ?? (this.pack.codes ? newName(this.pack.name) : this.pack.name));
+  }
+
+  private async make(account: string, wanted: string, report: (step: Step, done: number, total: number) => void, r2: boolean | undefined, naming: () => Promise<string>, moving = false): Promise<{ url: string; code: string | null; freshAddress: boolean }> {
     const { pack } = this;
     report('address', 0, 1);
     // Before everything else, so that nothing has been made yet if R2 turns out to be switched off.
     if (r2) await this.orNone(this.call('POST', `/accounts/${account}/r2/buckets`, { name: BUCKET.name }), 10004);
+    const name = await naming();
     // Then the address, because Cloudflare needs several minutes to prepare a new one and can do so while the rest runs.
     let subdomain = (await this.subdomain(account))?.subdomain;
     const freshAddress = !subdomain;
@@ -231,25 +267,51 @@ export class Cloudflare {
 
     // Flint before 1.8 does not know R2, so an update from there disconnects it. This connects it again if files are in it.
     const main = ids.get(pack.databases[0]!.name)!;
-    const inR2 = async () => !!(await this.query<{ files: number }>(account, main, 'SELECT files FROM bucket'))[0]?.results[0]?.files;
+    const inR2 = async () => !!(await this.query<{ files: number }>(account, main, `SELECT ${moving ? 'files + enabled' : 'files'} AS files FROM bucket`))[0]?.results[0]?.files;
     const connect = r2 || (r2 === undefined && pack.databases[0]!.tables.some((t) => /CREATE TABLE bucket\b/.test(t.sql)) && await inR2());
 
-    const files = await this.uploadFiles(account, (done, total) => report('app', done, total));
+    const files = await this.uploadFiles(account, name, (done, total) => report('app', done, total));
     report('start', 0, 1);
     const vault = await this.vaultIn(account, [{ name: pack.databases[0]!.name, uuid: ids.get(pack.databases[0]!.name)! }]);
     const code = vault ? null : [...crypto.getRandomValues(new Uint8Array(24))].map((n) => n.toString(16).padStart(2, '0')).join('');
-    await this.uploadProgram(account, ids, files, code, connect);
-    await this.call('POST', `/accounts/${account}/workers/scripts/${pack.name}/subdomain`, { enabled: true, previews_enabled: false });
-    await this.call('PUT', `/accounts/${account}/workers/scripts/${pack.name}/schedules`, pack.crons.map((cron) => ({ cron })));
+    await this.uploadProgram(account, name, ids, files, code, connect);
+    await this.call('POST', `/accounts/${account}/workers/scripts/${name}/subdomain`, { enabled: true, previews_enabled: false });
+    await this.call('PUT', `/accounts/${account}/workers/scripts/${name}/schedules`, pack.crons.map((cron) => ({ cron })));
     report('start', 1, 1);
-    return { url: `https://${vaultHost(pack.name, subdomain)}`, code, freshAddress };
+    return { url: `https://${vaultHost(name, subdomain)}`, code, freshAddress };
+  }
+
+  /** A name for `move`, to be remembered until it is finished. */
+  nextName(): string { return newName(this.pack.name); }
+  /**
+   * Starts the same server a second time, under `name`. Both use the same databases, so nothing is copied and nothing can be lost.
+   * The old one goes on working until `retire`.
+   */
+  async move(account: string, name: string, report: (step: Step, done: number, total: number) => void): Promise<string> {
+    if (!this.pack.codes) throw new Error('The newest published version of Flint cannot do this yet. Try again later.');
+    if (!(await this.subdomain(account))) throw new Error('This account has no address yet.');
+    return (await this.make(account, '', report, undefined, () => Promise.resolve(name), true)).url;
+  }
+  /** Removes every other Flint server that uses the same databases, and with it its address. */
+  async retire(account: string, keep: string): Promise<void> {
+    const main = (await this.databases(account)).find((d) => d.name === this.pack.databases[0]!.name)?.uuid;
+    const names = await this.servers(account);
+    if (!main || !names.includes(keep)) throw new Error('The new server was not found, so the old address was kept.');
+    for (const name of names) {
+      if (name === keep) continue;
+      const bindings = await this.call<{ type: string; id?: string; database_id?: string }[]>('GET', `/accounts/${account}/workers/scripts/${name}/bindings`);
+      if (!bindings.some((b) => b.type === 'd1' && (b.id ?? b.database_id) === main)) continue;
+      await this.orNone(this.call('DELETE', `/accounts/${account}/workers/scripts/${name}?force=true`), 10007, 10090);
+    }
+    // Asked again rather than assumed, because the point of it all is that the old address is gone.
+    if ((await this.servers(account)).length > 1) throw new Error('The old address could not be removed.');
   }
 
   /** Sends the web version of Flint. Cloudflare says which files it does not have yet. */
-  private async uploadFiles(account: string, report: (done: number, total: number) => void): Promise<string> {
+  private async uploadFiles(account: string, name: string, report: (done: number, total: number) => void): Promise<string> {
     const manifest = Object.fromEntries(Object.entries(this.pack.files).map(([path, f]) => [path, { hash: f.hash, size: f.size }]));
     const paths = new Map(Object.entries(this.pack.files).map(([path, f]) => [f.hash, path]));
-    const session = await this.call<{ jwt: string; buckets: string[][] }>('POST', `/accounts/${account}/workers/scripts/${this.pack.name}/assets-upload-session`, { manifest });
+    const session = await this.call<{ jwt: string; buckets: string[][] }>('POST', `/accounts/${account}/workers/scripts/${name}/assets-upload-session`, { manifest });
     const total = session.buckets.flat().length;
     let sent = 0;
     // With nothing to send, the first answer already is the receipt.
@@ -269,9 +331,9 @@ export class Cloudflare {
     return receipt;
   }
 
-  private async uploadProgram(account: string, ids: Map<string, string>, files: string, code: string | null, r2: boolean): Promise<void> {
+  private async uploadProgram(account: string, name: string, ids: Map<string, string>, files: string, code: string | null, r2: boolean): Promise<void> {
     const { pack } = this;
-    const before = await this.program(account);
+    const before = await this.program(account, name);
     const at = before?.migration_tag;
     const next = pack.classMigrations.slice(at ? pack.classMigrations.findIndex((m) => m.tag === at) + 1 : 0);
     const metadata = {
@@ -287,7 +349,7 @@ export class Cloudflare {
         ...(code ? [{ type: 'secret_text', name: 'SETUP_TOKEN', text: code }] : []),
       ],
       // The files in R2 must stay within reach after an update.
-      ...(before || !code ? { keep_bindings: [...(code ? [] : ['secret_text', 'secret_key']), ...(r2 ? [] : ['r2_bucket'])] } : {}),
+      ...(before ? { keep_bindings: [...(code ? [] : ['secret_text', 'secret_key']), ...(r2 ? [] : ['r2_bucket'])] } : {}),
       ...(next.length ? { migrations: { ...(at ? { old_tag: at } : {}), new_tag: next.at(-1)!.tag, steps: next.map(({ tag: _tag, ...step }) => step) } } : {}),
       assets: { jwt: files, config: pack.assets },
       observability: { enabled: false },
@@ -296,11 +358,11 @@ export class Cloudflare {
       { name: 'metadata', type: 'application/json', body: JSON.stringify(metadata) },
       { name: 'index.js', file: true, type: 'application/javascript+module', body: new TextDecoder().decode(await this.via.file('/server/index.js')) },
     ]);
-    try { await this.call('PUT', `/accounts/${account}/workers/scripts/${pack.name}`, form.body, { type: form.type }); }
+    try { await this.call('PUT', `/accounts/${account}/workers/scripts/${name}`, form.body, { type: form.type }); }
     catch (err) {
       // It did arrive and only the answer was lost, so its storage steps must not run twice. Send it again without them.
-      if (!next.length || (await this.program(account))?.migration_tag !== next.at(-1)!.tag) throw err;
-      await this.uploadProgram(account, ids, files, code, r2);
+      if (!next.length || (await this.program(account, name))?.migration_tag !== next.at(-1)!.tag) throw err;
+      await this.uploadProgram(account, name, ids, files, code, r2);
     }
   }
 }

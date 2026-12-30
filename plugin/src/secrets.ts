@@ -29,6 +29,10 @@ const NEW_SERVER = 'flint-sync-new-server';
 /** A server that was built but has no vault yet, so closing Obsidian in between loses nothing. */
 export function loadNewServer(app: App): NewServer | null { try { return JSON.parse(read(app, NEW_SERVER) || 'null') as NewServer | null; } catch { return null; } }
 export const saveNewServer = (app: App, server: NewServer | null): void => write(app, NEW_SERVER, server ? JSON.stringify(server) : '');
+const NEXT_ADDRESS = 'flint-sync-next-address';
+/** The name of a server that is being moved to, until the move is finished. */
+export const loadNextAddress = (app: App): string | null => read(app, NEXT_ADDRESS) || null;
+export const saveNextAddress = (app: App, name: string | null): void => write(app, NEXT_ADDRESS, name ?? '');
 const CLOUDFLARE = 'flint-sync-cloudflare';
 /** Only if the person asked to remember it. */
 export const loadCloudflareKey = (app: App): string | null => read(app, CLOUDFLARE) || null;

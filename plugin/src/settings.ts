@@ -4,6 +4,7 @@ import { RecoveryModal, describe, line } from './dialogs';
 import type FlintSyncPlugin from './main';
 import { isNewer } from '../../src/lib/release';
 import { FlintServer } from './engine/server';
+import { AddressModal, ShareModal } from './setup/addressModal';
 import { CreateModal } from './setup/createModal';
 import { message } from './setup/parts';
 import { UpdateModal } from './setup/updateModal';
@@ -32,10 +33,12 @@ export class SettingsTab extends PluginSettingTab {
       const last = s.at ? ` Last synced at ${new Date(s.at).toLocaleTimeString()}.` : '';
       status.setDesc(`${s.message && s.state !== 'paused' ? `${s.message}. ` : ''}${describe(s, list.length, plugin.runner?.engine.waiting.size).replace(/^./, (c) => c.toUpperCase())}.${last}`);
       const damage = [...(plugin.runner?.engine.damage.values() ?? [])];
-      const text = JSON.stringify([list, damage.map((d) => [d.id, d.mine])]);
+      const lost = s.state === 'error' || s.state === 'offline';
+      const text = JSON.stringify([lost, list, damage.map((d) => [d.id, d.mine])]);
       if (s.state === 'syncing' || text === shown) return;
       shown = text;
       problems.replaceChildren();
+      if (lost) this.moved(problems);
       if (!list.length) return;
       if (damage.length && plugin.runner) {
         new Setting(problems).setName('Damaged on the server').setDesc(ADVICE).setHeading();
@@ -54,9 +57,29 @@ export class SettingsTab extends PluginSettingTab {
     new Setting(el).setName('Recovery folder').setDesc('Older versions that syncing replaced or deleted on this device.')
       .addButton((b) => b.setButtonText('Open').onClick(() => new RecoveryModal(this.app, plugin.disk).open()));
     new Setting(el).setName('Flint server').setDesc(account.server)
+      .addButton((b) => b.setButtonText('Show address').onClick(() => new ShareModal(this.app, account.server).open()))
       .addButton((b) => b.setButtonText('Disconnect').onClick(() => void plugin.signOut().then(() => this.display())));
     line(el, 'Disconnecting deletes nothing, neither here nor on the server.');
+    if (/\.workers\.dev$/.test(new URL(account.server).host)) {
+      new Setting(el).setName('New address').setDesc(plugin.nextAddress ? 'The last change of the address is not finished yet.' : 'Replaces the address of your server with a new random one, so nobody finds it by guessing. The old one stops working.')
+        .addButton((b) => b.setButtonText(plugin.nextAddress ? 'Finish it' : 'Get a new address').onClick(() => {
+          b.setDisabled(true);
+          const server = new FlintServer(plugin.http, { ...account });
+          void server.usesR2().catch(() => true).then((r2) => { new AddressModal(plugin, r2, () => { if (el.isConnected) this.display(); }).open(); });
+        }));
+    }
     void this.version(el);
+  }
+
+  /** Shown while the server does not answer. */
+  private moved(el: HTMLElement): void {
+    let typed = '';
+    const row = new Setting(el).setName('Did you change the address on another device?').setDesc('Enter the new address here. You do not need your password.')
+      .addText((t) => { t.setPlaceholder('https://…workers.dev').onChange((v) => { typed = v; }); })
+      .addButton((b) => { b.setButtonText('Use it').onClick(() => {
+        b.setDisabled(true);
+        this.plugin.follow(typed).then(() => this.display(), (err: unknown) => { b.setDisabled(false); row.setDesc(message(err)); });
+      }); });
   }
 
   private create(el: HTMLElement): void {
@@ -87,7 +110,7 @@ export class SettingsTab extends PluginSettingTab {
       row.addButton((b) => b.setButtonText('Update').setCta().onClick(() => {
         b.setDisabled(true);
         // Without an answer, the key is asked for with the permission for R2, which does no harm.
-        void server.usesR2().catch(() => true).then((r2) => new UpdateModal(plugin, newest, now, account.vaultId, r2, () => { if (el.isConnected) this.display(); }).open());
+        void server.usesR2().catch(() => true).then((r2) => new UpdateModal(plugin, newest, now, r2, () => { if (el.isConnected) this.display(); }).open());
       }));
     } catch (err) { row.setDesc(message(err)); }
   }

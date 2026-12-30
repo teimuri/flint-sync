@@ -128,6 +128,8 @@ export class Runner {
     }
     this.retry = Math.min(60_000, Math.max(3000, this.retry * 2));
     if (err instanceof ServerError && err.offline) { this.retry = Math.min(this.retry, 10_000); this.set('offline', 'Changes are sent when the server can be reached.'); return; }
+    // Cloudflare itself says so when there is nothing at an address.
+    if (err instanceof ServerError && err.status === 404) { this.set('error', 'There is no Flint server at this address any more'); return; }
     if (!(err instanceof ServerError)) console.error('Flint Sync', err);
     this.set('error', err instanceof Error ? err.message : String(err));
   }
