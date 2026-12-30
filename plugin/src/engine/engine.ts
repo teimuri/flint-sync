@@ -13,14 +13,14 @@
  * It works in passes. A pass looks at everything, does what it can, and is repeated until there is nothing left to do.
  * So whatever interrupts it, the next pass starts from what is really there.
  */
-import type { ItemOp } from '../../../shared/api';
+import type { ItemOp, ItemRow } from '../../../shared/api';
 import { MAX_BATCH_OPS, MAX_FILE_BYTES, MAX_ITEM_CHARS, TARGET_BATCH_CHARS } from '../../../shared/limits';
 import { toBase64Url, utf8 } from '../../../src/lib/bytes';
 import { decryptItem, encryptItem } from '../../../src/lib/crypto';
 import { download, upload } from './files';
 import { type Placed, baseOf, depth, dirOf, editedAt, fileName, isHidden, isSafeName, join, keyOf, kindOf, mimeFor, nameOf, numbered, parentsOf, pathsOf } from './paths';
 import { ServerError, SignedOutError } from './server';
-import { type Base, ChangedError, type Disk, type Kind, type Meta, type Question, type Remote, type Server, type Stat, type StateChange, type Store } from './types';
+import { type Base, ChangedError, type Disk, type Damage, type Kind, type Meta, type Question, type Remote, type Server, type Stat, type StateChange, type Store } from './types';
 
 type Bytes = Uint8Array<ArrayBuffer>;
 
@@ -30,6 +30,18 @@ export class ServerWentBackError extends Error {
 }
 /** Data from the server that did not pass its check. */
 class DamagedError extends Error {}
+/** It could not even be decrypted, so nobody can read it any more. Unlike a form that only a newer version knows. */
+class BrokenError extends DamagedError {}
+
+/**
+ * Put in front of an entry that cannot be decrypted, with the revision that was lost. Every other device then hears of it,
+ * and the one that still has exactly this revision puts it back. For a file with damaged parts, `broken` in its entry does the same.
+ */
+const MARK = /^damaged:(\d+):/;
+/** Another device gets this long to repair something by itself before the person is asked. */
+const REPAIR_WAIT = 60_000;
+/** A file that is known to be damaged on the server is not downloaded all the time. */
+const TRY_AGAIN = 60 * 60_000;
 
 export interface EngineOptions {
   disk: Disk;
@@ -42,6 +54,8 @@ export interface EngineOptions {
   fileInterval?: number;
   /** How often an ordinary update from another device leaves a copy in the recovery folder. */
   keepInterval?: number;
+  /** How long other devices have to repair something before the person is asked. */
+  repairWait?: number;
   now?: () => number;
   onProgress?: (what: string) => void;
 }
@@ -60,11 +74,14 @@ export async function hashOf(data: Bytes): Promise<string> {
 }
 const strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const sameBytes = (a: Bytes, b: Bytes) => a.length === b.length && a.every((v, i) => v === b[i]);
+/** Known to have damaged or missing parts on the server. */
+const isBroken = (r: Remote): boolean => r.meta.kind === 'file' && !!r.meta.broken && r.meta.broken === r.meta.blob;
 const contentOf = (r: Remote): string => (r.meta.kind === 'note' ? (r.hash ?? '') : r.meta.kind === 'file' ? `blob:${r.meta.blob ?? r.id}` : '');
 
 interface Local { at: Stat; hash: string; changed: boolean; skip: boolean }
 interface Fresh { stat: Stat; kind: Kind }
-interface Op { op: ItemOp; done: (rev: number) => void }
+/** `foreign`: what is sent cannot be read, so it must not replace the readable version kept here. */
+interface Op { op: ItemOp; done: (rev: number) => void; foreign?: boolean }
 
 export class Engine {
   private readonly remotes = new Map<string, Remote>();
@@ -84,6 +101,11 @@ export class Engine {
   readonly problems = new Map<string, string>();
   /** Files whose newest version is sent a little later, because they were sent only just now. */
   readonly waiting = new Set<string>();
+  /** What is damaged on the server and could not be repaired without help, by item. */
+  readonly damage = new Map<string, Damage>();
+  /** Files whose damage the other devices have not been told about yet. */
+  private readonly found = new Set<string>();
+  private readonly tried = new Map<string, number>();
   /** Set while many removals wait for an answer. */
   question: Question | null = null;
   /** When to look again although nothing happened, in milliseconds from now. */
@@ -95,12 +117,14 @@ export class Engine {
   private readonly settle: number;
   private readonly fileInterval: number;
   private readonly keepInterval: number;
+  private readonly repairWait: number;
 
   constructor(private readonly o: EngineOptions) {
     this.now = o.now ?? Date.now;
     this.settle = o.settle ?? 4000;
     this.fileInterval = o.fileInterval ?? 60_000;
     this.keepInterval = o.keepInterval ?? 10 * 60_000;
+    this.repairWait = o.repairWait ?? REPAIR_WAIT;
   }
 
   /** Tells the engine that a file or folder was renamed. Without it, a renamed file is still recognized by its content. */
@@ -141,6 +165,7 @@ export class Engine {
     await this.load();
     this.again = Infinity;
     this.problems.clear();
+    this.damage.clear();
     this.failed.clear();
     this.question = null;
     this.hurry = true;
@@ -149,7 +174,7 @@ export class Engine {
       if (this.hurry) { this.hurry = false; await this.pull(); }
       let busy: boolean;
       try {
-        busy = await this.pass();
+        busy = await this.mend() || await this.pass() || this.found.size > 0;
       } catch (err) {
         if (!(err instanceof ChangedError)) throw err;
         // Something is changing all the time, or the list of files is not up to date yet. Later it will be.
@@ -194,13 +219,24 @@ export class Engine {
   /** Decrypts an item and checks that it makes sense. Encryption already proves that it is what a device of this vault once wrote. */
   private async open(row: { id: string; data: string }): Promise<{ meta: Meta; body: string }> {
     let value: Record<string, unknown>;
-    try { value = await decryptItem<Record<string, unknown>>(this.o.key, row.id, row.data); } catch { throw new DamagedError('It arrived damaged from the server.'); }
+    try { value = await decryptItem<Record<string, unknown>>(this.o.key, row.id, row.data); } catch { throw new BrokenError('It is damaged on the server.'); }
     const { body, ...meta } = value as Meta & { body?: unknown };
     const ok = value && typeof meta.name === 'string' && (meta.folder === null || typeof meta.folder === 'string')
       && (meta.kind === 'folder' || (meta.kind === 'note' && typeof body === 'string')
         || (meta.kind === 'file' && typeof meta.key === 'string' && Number.isSafeInteger(meta.size) && Number.isSafeInteger(meta.chunks)));
     if (!ok) throw new DamagedError('It is not in a form this version can read.');
     return { meta: meta as Meta, body: (body as string | undefined) ?? '' };
+  }
+
+  /** What cannot be decrypted is fetched once more, in case it was only damaged on its way here. */
+  private async openTwice(row: { id: string; rev: number; data: string }): Promise<{ meta: Meta; body: string }> {
+    try { return await this.open(row); } catch (err) {
+      if (!(err instanceof BrokenError) || MARK.test(row.data)) throw err;
+      const again = (await this.o.server.changes(row.rev - 1)).items.find((i) => i.id === row.id && i.rev === row.rev);
+      if (!again || again.data === row.data) throw err;
+      row.data = again.data;
+      return this.open(row);
+    }
   }
 
   private async pull(): Promise<void> {
@@ -211,15 +247,21 @@ export class Engine {
         if (row.id === 'config') continue;
         const have = this.remotes.get(row.id);
         if (have && have.rev >= row.rev) continue;
+        // Gone for good, but it never could be read here. The copy on this device becomes a new file.
+        if (row.deleted && have?.meta.damaged) this.forget(row.id);
         if (row.deleted) { this.remotes.delete(row.id); this.changes.remotes.add(row.id); continue; }
         try {
-          const { meta, body } = await this.open(row);
+          const { meta, body } = await this.openTwice(row);
           this.know({ id: row.id, rev: row.rev, trashedAt: row.trashedAt, meta, hash: meta.kind === 'note' ? await hashOf(utf8(body)) : (meta.hash ?? null) });
         } catch (err) {
           if (!(err instanceof DamagedError)) throw err;
           // Remembered as damaged, so that it neither counts as deleted nor as new. The file here stays as it is.
-          const kind = have?.meta.kind ?? this.bases.get(row.id)?.kind ?? 'file';
-          this.know({ id: row.id, rev: row.rev, trashedAt: null, hash: null, meta: { ...(have?.meta ?? { name: row.id, folder: null }), kind, damaged: err.message } });
+          const base = this.bases.get(row.id);
+          const kind = have?.meta.kind ?? base?.kind ?? 'file';
+          const mark = MARK.exec(row.data);
+          this.know({ id: row.id, rev: row.rev, trashedAt: base ? (have?.trashedAt ?? null) : row.trashedAt, hash: null, meta: { ...(have?.meta ?? { name: row.id, folder: null }), kind, damaged: err.message, lost: err instanceof BrokenError ? (mark ? Number(mark[1]) : 0) : undefined } });
+          // The last version that could be read stays in the memory of this device. It may be the one to repair it with.
+          if (err instanceof BrokenError) continue;
         }
         sealed.push({ id: row.id, rev: row.rev, data: row.data });
       }
@@ -234,10 +276,13 @@ export class Engine {
   private async sealedOf(r: Remote): Promise<string> {
     const kept = await this.o.store.sealed(r.id);
     if (kept?.rev === r.rev) return kept.data;
+    return (await this.rowOf(r)).data;
+  }
+  private async rowOf(r: Remote): Promise<ItemRow> {
     const page = await this.o.server.changes(r.rev - 1);
     const row = page.items.find((i) => i.id === r.id && i.rev === r.rev);
     if (!row) { await this.pull(); throw new ChangedError(r.meta.name); }
-    return row.data;
+    return row;
   }
 
   private async noteOf(r: Remote): Promise<Bytes> {
@@ -249,15 +294,22 @@ export class Engine {
 
   /** Fetches a file whole and checks it before anything is done with it. */
   private async fileOf(r: Remote): Promise<{ data: Bytes; hash: string }> {
-    let data: Bytes;
-    try {
-      data = await download(this.o.server, r.meta);
-    } catch (err) {
-      if (err instanceof SignedOutError || (err instanceof ServerError && err.status !== 404)) throw err;
-      throw new DamagedError(err instanceof ServerError ? 'Parts of it are missing on the server.' : 'It arrived damaged from the server.');
-    }
-    const hash = await hashOf(data);
-    if (data.length !== r.meta.size || (r.meta.hash && r.meta.hash !== hash)) throw new DamagedError('It arrived incomplete from the server.');
+    const get = async (): Promise<{ data: Bytes; hash: string }> => {
+      let data: Bytes;
+      try {
+        data = await download(this.o.server, r.meta);
+      } catch (err) {
+        if (err instanceof SignedOutError || (err instanceof ServerError && err.status !== 404)) throw err;
+        throw new BrokenError(err instanceof ServerError ? 'Parts of it are missing on the server.' : 'It is damaged on the server.');
+      }
+      const hash = await hashOf(data);
+      if (data.length !== r.meta.size || (r.meta.hash && r.meta.hash !== hash)) throw new BrokenError('It is incomplete on the server.');
+      return { data, hash };
+    };
+    const { data, hash } = await get().catch((err: unknown) => { if (err instanceof BrokenError) return get(); throw err; }).catch((err: unknown) => {
+      if (err instanceof BrokenError) { this.tried.set(r.id, this.now()); if (!isBroken(r)) this.found.add(r.id); }
+      throw err;
+    });
     if (r.hash !== hash) this.know({ ...r, hash });
     return { data, hash };
   }
@@ -276,11 +328,11 @@ export class Engine {
       const sealed: StateChange['sealed'] = [];
       const revs: number[] = [];
       for (const [i, result] of results.entries()) {
-        const { op, done } = now[i]!;
+        const { op, done, foreign } = now[i]!;
         if (result.ok) {
           done(result.rev);
           revs.push(result.rev);
-          sealed.push({ id: op.id, rev: result.rev, data: op.data });
+          if (!foreign) sealed.push({ id: op.id, rev: result.rev, data: op.data });
           continue;
         }
         conflict = true;
@@ -402,6 +454,92 @@ export class Engine {
     for (const base of moved) this.put({ ...base, path: to + base.path.slice(from.length) });
   }
 
+  /* ---- Repair ---- */
+
+  /**
+   * Repairs what this device has exactly, and tells the other devices about the rest. True if it did something.
+   * "Exactly" is never a guess: the same revision of an entry, or a file with the same checksum.
+   */
+  private async mend(): Promise<boolean> {
+    const groups: Op[][] = [];
+    let did = false;
+    // If nothing at all can be read, it is not the entries that are wrong.
+    const readable = [...this.remotes.values()].some((r) => !r.meta.damaged);
+    for (const r of [...this.remotes.values()]) {
+      const lost = r.meta.damaged ? r.meta.lost as number | undefined : undefined;
+      if (r.trashedAt === null && lost !== undefined && readable) {
+        const kept = await this.o.store.sealed(r.id);
+        if (lost && kept?.rev === lost) {
+          const { meta, body } = await this.open(kept);
+          const hash = meta.kind === 'note' ? await hashOf(utf8(body)) : (meta.hash ?? null);
+          groups.push([{ op: { id: r.id, base: r.rev, data: kept.data, trashedAt: null, blob: meta.blob ?? null }, done: (rev) => this.know({ id: r.id, rev, trashedAt: null, meta, hash }) }]);
+        } else if (!lost) {
+          const row = await this.rowOf(r);
+          const data = `damaged:${r.rev}:${row.data}`;
+          if (data.length <= MAX_ITEM_CHARS) groups.push([{ op: { id: r.id, base: r.rev, data, trashedAt: row.trashedAt, blob: row.blob }, foreign: true, done: (rev) => this.know({ ...r, rev, meta: { ...r.meta, lost: r.rev } }) }]);
+        }
+      } else if (r.trashedAt === null && this.found.has(r.id)) {
+        const op = await this.store(r.id, r, { ...r.meta, broken: r.meta.blob }, null, r.hash ?? '', () => {});
+        if (op) groups.push([{ op: op.op, done: (rev) => this.know({ ...r, rev, meta: { ...r.meta, broken: r.meta.blob } }) }]);
+      } else if (r.trashedAt === null && isBroken(r)) {
+        const b = this.bases.get(r.id);
+        if (!b?.path || b.writing || b.content !== contentOf(r) || b.hash === OLDER || b.hash !== (r.meta.hash ?? b.hash)) continue;
+        const now = await this.o.disk.stat(b.path);
+        if (!now || now.folder || now.size !== b.size || (await this.readLocal(b.path)).hash !== b.hash) continue;
+        // Counts as changed here, so it is uploaded anew. The damaged one goes to Flint's Trash.
+        this.put({ ...b, hash: OLDER, mtime: -1 });
+        did = true;
+      }
+    }
+    this.found.clear();
+    if (groups.length) await this.push(groups);
+    return did || groups.length > 0;
+  }
+
+  /** Remembers that the person may have to decide. Other devices get a while to repair it first. */
+  private harmed(r: Remote, path: string, stat: Stat | undefined): void {
+    this.damage.set(r.id, { id: r.id, path, kind: r.meta.kind, unknown: !!r.meta.damaged && !this.bases.has(r.id) && r.meta.name === r.id, mine: stat ? stat.mtime : null, ask: !this.unsettled(`damaged:${r.id}`, this.repairWait) });
+  }
+
+  /** The person's decision about something in `damage`: use the copy on this device, or give it up. */
+  async repair(id: string, how: 'mine' | 'remove'): Promise<void> {
+    const [r, d] = [this.remotes.get(id), this.damage.get(id)];
+    // It may have been repaired since the question was asked.
+    if (!r || !d || r.trashedAt !== null || !(r.meta.damaged || isBroken(r))) return;
+    if ((how === 'mine') !== (d.mine !== null)) return;
+    const { damaged, lost: _lost, broken: _broken, ...meta } = r.meta;
+    const b = this.bases.get(id);
+    if (how === 'remove') {
+      const trashedAt = this.now();
+      if (damaged) {
+        const row = await this.rowOf(r);
+        await this.push([[{ op: { id, base: r.rev, data: row.data, trashedAt, blob: row.blob }, foreign: true, done: (rev) => { this.know({ ...r, rev, trashedAt }); this.forget(id); } }]]);
+      } else {
+        // A device that has a copy after all sees `givenUp` and does not delete it.
+        const next = { ...r.meta, givenUp: true } as Meta;
+        const op = await this.store(id, r, next, null, r.hash ?? '', () => {});
+        await this.push([[{ op: { ...op!.op, trashedAt }, done: (rev) => { this.know({ ...r, rev, trashedAt, meta: next }); this.forget(id); } }]]);
+      }
+    } else if (!damaged) {
+      // The same as a change made here just now. The damaged file goes to Flint's Trash.
+      const base: Base = b ?? { id, kind: 'file', path: d.path, name: nameOf(d.path, 'file'), folder: meta.folder, hash: OLDER, content: '', mtime: -1, size: 0 };
+      this.put({ ...base, hash: OLDER, content: contentOf(r), mtime: -1, writing: undefined });
+    } else if (b) {
+      const now = b.kind === 'note' ? await this.readLocal(b.path) : null;
+      if (now && !isText(now.data)) throw new Error('It is not plain text, although its name ends in .md.');
+      const next = { ...meta, kind: b.kind, name: b.name, folder: b.folder, edited: Math.max(this.now(), editedAt(r) + 1), ...(now ? { modified: Math.min(d.mine ?? this.now(), this.now()) } : {}) } as Meta;
+      const op = await this.store(id, r, next, now?.data ?? null, now?.hash ?? '', () => {
+        if (now) this.put({ ...b, hash: now.hash, content: now.hash, mtime: now.mtime, size: now.size, writing: undefined });
+      });
+      if (!op) throw new Error('This note is too large to sync. Split it into smaller notes.');
+      if (b.kind === 'file') { const { done } = op; op.done = (rev) => { done(rev); this.know({ ...this.remotes.get(id)!, hash: meta.hash ?? null }); }; }
+      await this.push([[op]]);
+    }
+    this.firstSeen.delete(`damaged:${id}`);
+    this.damage.delete(id);
+    await this.flush();
+  }
+
   /* ---- One pass ---- */
 
   /** Returns true if it did something, so that another look is needed. */
@@ -423,7 +561,13 @@ export class Engine {
     const damaged = new Set<string>();
     for (const r of this.remotes.values()) {
       if (r.trashedAt !== null) continue;
-      if (r.meta.damaged) { damaged.add(r.id); this.problem(this.bases.get(r.id)?.path || `Item ${r.id}`, `${String(r.meta.damaged)} The copy on this device was left as it is.`); }
+      if (r.meta.damaged) {
+        damaged.add(r.id);
+        const path = this.bases.get(r.id)?.path;
+        const stat = path ? onDisk.get(keyOf(path)) : undefined;
+        this.problem(path || `Item ${r.id}`, `${String(r.meta.damaged)}${stat ? ' The copy on this device was left as it is.' : ''}`);
+        if (r.meta.lost !== undefined) this.harmed(r, path || `Item ${r.id}`, stat);
+      }
       live.set(r.id, { id: r.id, kind: r.meta.kind, name: r.meta.name, folder: r.meta.folder });
     }
     const parents = parentsOf(live);
@@ -507,6 +651,8 @@ export class Engine {
       if (held.has(b.id) || here?.skip) continue;
       if (!r) {
         if (!here) { this.forget(b.id); redo = true; continue; }
+        // Another device gave it up because it was damaged. This one still has a copy, which goes back to the server.
+        if (this.remotes.get(b.id)?.meta.givenUp) { this.forget(b.id); redo = true; continue; }
         const heir = unbased.get(`${b.kind}:${keyOf(here.at.path)}`);
         if (b.kind === 'folder') {
           if (heir) { this.forget(b.id); this.put({ ...b, id: heir.id, name: heir.meta.name, folder: parents.get(heir.id)! }); redo = true; } else goneFolders.push(b);
@@ -665,6 +811,12 @@ export class Engine {
         if (!old && dir === null) continue;
         const path = old?.path || join(dir!, fileName(r.meta));
         if (!old && await makeRoom(path, id)) return true;
+        const harmed = () => this.harmed(this.remotes.get(id)!, path, old ? onDisk.get(keyOf(path)) : undefined);
+        if (isBroken(r) && this.now() - (this.tried.get(id) ?? -Infinity) < TRY_AGAIN) {
+          this.problem(path, `It is damaged on the server.${old ? ' The copy on this device was left as it is.' : ''}`);
+          harmed();
+          continue;
+        }
         this.o.onProgress?.(r.meta.name);
         if (!await this.attempt(path, async () => {
           const { data, hash } = kind === 'note' ? { data: await this.noteOf(r), hash: r.hash! } : await this.fileOf(r);
@@ -675,7 +827,7 @@ export class Engine {
           if (before.hash === hash) { this.put({ ...next, mtime: before.mtime, size: before.size }); return; }
           if (this.now() - (this.kept.get(keyOf(path)) ?? -Infinity) >= this.keepInterval) await this.keep(path, before.data);
           await this.write(next, path, data, hash, before.data, r.meta);
-        })) { this.failed.add(id); continue; }
+        })) { if (this.found.has(id) || isBroken(r)) harmed(); else this.failed.add(id); continue; }
         did = true;
       }
     }
@@ -791,16 +943,16 @@ export class Engine {
     } catch (err) {
       if (err instanceof ChangedError || err instanceof SignedOutError || err instanceof ServerWentBackError || (err instanceof ServerError && err.status !== 413 && err.status !== 507)) throw err;
       const why = err instanceof Error ? err.message : String(err);
-      this.problem(path, err instanceof DamagedError && /arrived|server|checksum/.test(why) ? `${why} The copy on this device was left as it is.` : why);
+      this.problem(path, err instanceof DamagedError && /arrived|server|checksum/.test(why) && await this.o.disk.stat(path) ? `${why} The copy on this device was left as it is.` : why);
       return false;
     }
   }
 
   /** True for a while after something odd was first seen. */
-  private unsettled(what: string): boolean {
+  private unsettled(what: string, wait = this.settle): boolean {
     const now = this.now();
     if (!this.firstSeen.has(what)) this.firstSeen.set(what, now);
-    const left = this.firstSeen.get(what)! + this.settle - now;
+    const left = this.firstSeen.get(what)! + wait - now;
     if (left > 0) this.later(left);
     return left > 0;
   }
@@ -871,7 +1023,9 @@ export class Engine {
     return this.attempt(s.path, async () => {
       const now = await this.readLocal(s.path);
       if (r.meta.kind === 'note' && !isText(now.data)) throw new DamagedError('It is not plain text, although its name ends in .md.');
-      if (r.hash === null && r.meta.size === now.size) r = { ...r, hash: (await this.fileOf(r)).hash };
+      if (r.hash === null && r.meta.size === now.size) {
+        try { r = { ...r, hash: (await this.fileOf(r)).hash }; } catch (err) { if (err instanceof BrokenError) this.harmed(r, s.path, s); throw err; }
+      }
       await this.decide({ ...base, hash: now.hash, size: now.size }, { at: s, hash: now.hash, changed: true, skip: false }, r);
     });
   }

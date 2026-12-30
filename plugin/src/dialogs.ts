@@ -34,6 +34,7 @@ export class FirstSyncModal extends Modal {
     line(this.contentEl, `This vault has ${files(this.here)}. Your Flint server has ${files(this.there)}.`);
     line(this.contentEl, 'Both will be combined, so that the vault and the website show the same. Nothing is deleted. If the same note exists on both sides with a different text, the newer one is used and the other one is kept in the recovery folder.');
     line(this.contentEl, 'Turn off Obsidian Sync, iCloud and any other sync for this vault first. Two at the same time get in each other\'s way.');
+    line(this.contentEl, 'This is an early version and comes without any guarantee. Keep a separate backup of your vault.');
     new Setting(this.contentEl)
       .addButton((b) => b.setButtonText('Cancel').onClick(() => this.close()))
       .addButton((b) => b.setButtonText('Combine and start').setCta().onClick(() => { this.agreed = true; this.close(); }));

@@ -26,8 +26,9 @@ export class Runner {
   private liveRetry = 0;
   private liveTimer: ReturnType<typeof setTimeout> | undefined;
   private askedAbout = '';
+  private readonly toldOf = new Set<string>();
 
-  constructor(readonly engine: Engine, private readonly server: FlintServer, private readonly on: { status: (s: Status) => void; question: (q: Question) => void }) {}
+  constructor(readonly engine: Engine, private readonly server: FlintServer, private readonly on: { status: (s: Status) => void; question: (q: Question) => void; damage: () => void }) {}
 
   start(): void { this.soon(0); }
 
@@ -60,6 +61,15 @@ export class Runner {
     this.soon(0);
   }
 
+  /** Repairs damaged items the way the person decided. Syncing waits meanwhile. */
+  async repair(choices: { id: string; how: 'mine' | 'remove' }[]): Promise<void> {
+    while (this.running) await this.running;
+    const work = (async () => { for (const c of choices) await this.engine.repair(c.id, c.how); })();
+    const over = work.then(() => {}, () => {}).then(() => { this.running = null; this.soon(0); });
+    this.running = over;
+    await work.finally(() => over);
+  }
+
   private soon(ms: number): void {
     if (this.closed) return;
     const at = Date.now() + ms;
@@ -89,7 +99,13 @@ export class Runner {
           this.set('waiting', q.side === 'server' ? `${q.count} files are gone from this device` : `${q.count} files were deleted on another device`);
           const about = `${q.side}:${q.count}:${q.examples.join()}`;
           if (about !== this.askedAbout) { this.askedAbout = about; this.on.question(q); }
-        } else this.set('synced');
+        } else {
+          this.set('synced');
+          // Asked once. After that, the settings still offer the choice.
+          const open = [...this.engine.damage.values()].filter((d) => d.ask && !this.toldOf.has(d.id));
+          for (const d of open) this.toldOf.add(d.id);
+          if (open.length) this.on.damage();
+        }
         if (!this.live && !this.liveTimer) this.connect();
         next = Math.min(next, this.engine.again);
       } catch (err) {

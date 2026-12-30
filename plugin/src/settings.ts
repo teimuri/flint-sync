@@ -1,4 +1,5 @@
 import { type App, Notice, PluginSettingTab, Setting } from 'obsidian';
+import { ADVICE, listDamage } from './damage';
 import { RecoveryModal, describe, line } from './dialogs';
 import type FlintSyncPlugin from './main';
 import { isNewer } from '../../src/lib/release';
@@ -30,13 +31,20 @@ export class SettingsTab extends PluginSettingTab {
       const list = [...(plugin.runner?.engine.problems ?? [])];
       const last = s.at ? ` Last synced at ${new Date(s.at).toLocaleTimeString()}.` : '';
       status.setDesc(`${s.message && s.state !== 'paused' ? `${s.message}. ` : ''}${describe(s, list.length, plugin.runner?.engine.waiting.size).replace(/^./, (c) => c.toUpperCase())}.${last}`);
-      const text = JSON.stringify(list);
+      const damage = [...(plugin.runner?.engine.damage.values() ?? [])];
+      const text = JSON.stringify([list, damage.map((d) => [d.id, d.mine])]);
       if (s.state === 'syncing' || text === shown) return;
       shown = text;
       problems.replaceChildren();
       if (!list.length) return;
+      if (damage.length && plugin.runner) {
+        new Setting(problems).setName('Damaged on the server').setDesc(ADVICE).setHeading();
+        listDamage(problems, plugin.runner, damage, () => { shown = ''; follow(); });
+      }
+      const rest = list.filter(([path]) => !damage.some((d) => d.path === path));
+      if (!rest.length) return;
       new Setting(problems).setName('Files that could not be synced').setHeading();
-      for (const [path, why] of list.slice(0, 100)) new Setting(problems).setName(path).setDesc(why);
+      for (const [path, why] of rest.slice(0, 100)) new Setting(problems).setName(path).setDesc(why);
     };
     plugin.onStatus = follow;
     follow();

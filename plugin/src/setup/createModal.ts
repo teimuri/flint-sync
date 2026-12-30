@@ -7,6 +7,7 @@ import type { Account } from '../engine/server';
 import type FlintSyncPlugin from '../main';
 import { AlreadyMade, type NewServer, VaultMaker } from './newVault';
 import { type ServerPackage, knowsR2, transport } from './package';
+import { saveRecoveryKey } from './recoveryFile';
 import { type KeyChoice, action, askForAccount, askForKey, askForR2, message, progress } from './parts';
 
 export class CreateModal extends Modal {
@@ -123,16 +124,27 @@ export class CreateModal extends Modal {
   private recovery(server: NewServer, password: string): void {
     const recoveryKey = newRecoveryKey();
     const maker = new VaultMaker(this.plugin.http, server, password, recoveryKey);
-    const el = this.screen('Save your recovery key', 'If you forget your Master Password, this is the only other way to your notes. Keep it somewhere safe, outside this vault. It is not shown again.');
+    const el = this.screen('Save your recovery key', 'If you forget your Master Password, this is the only other way to your notes. Download it to continue, and keep it somewhere safe, outside this vault. It is not shown again.');
     const code = el.ownerDocument.createElement('code');
     code.textContent = recoveryKey;
     code.style.userSelect = 'all';
     line(el, '').append(code);
-    let saved = false;
-    new Setting(el).setName('Copy it').addButton((b) => b.setButtonText('Copy').onClick(() => { void navigator.clipboard.writeText(recoveryKey).then(() => { b.setButtonText('Copied'); }, () => { b.setButtonText('Select it and copy'); }); }));
+    let [downloaded, copied, saved] = [false, false, false];
+    /** Only where the device cannot save a file does a copy have to do. */
+    let cannot = false;
+    const row = new Setting(el).setName('Download it').setDesc('A small text file with the key.').addButton((b) => {
+      b.setButtonText('Download').setCta().onClick(() => {
+        saveRecoveryKey(el, recoveryKey, server.url).then(
+          (done) => { if (done) { downloaded = true; b.setButtonText('Download again'); } row.setDesc(done ? 'Check that you can find the file "flint-recovery-key.txt".' : 'It was not saved yet.'); },
+          (err: unknown) => { cannot = true; row.setDesc(message(err)); },
+        );
+      });
+    });
+    new Setting(el).setName('Copy it, too').addButton((b) => b.setButtonText('Copy').onClick(() => { void navigator.clipboard.writeText(recoveryKey).then(() => { copied = true; b.setButtonText('Copied'); }, () => { b.setButtonText('Select it and copy'); }); }));
     new Setting(el).setName('I saved my recovery key').addToggle((t) => t.setValue(false).onChange((v) => { saved = v; }));
     action(el, 'Start using it', async (say) => {
-      if (!saved) throw new Error('Save the recovery key first, then turn on the switch above.');
+      if (!downloaded && !(cannot && copied)) throw new Error(cannot ? 'Copy the recovery key first.' : 'Download the recovery key first.');
+      if (!saved) throw new Error('Check that you have the file, then turn on the switch above.');
       say('Waiting for your server. A new address can take a few minutes.');
       try {
         const account = await maker.make(() => this.open_);

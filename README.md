@@ -33,13 +33,14 @@ Turn off Obsidian Sync, iCloud and any other sync for the vault first. Two at th
 2. Make a free Cloudflare account if you have none. Flint uses all 10 databases of the free plan, so use an account that has none yet.
 3. Choose whether to store files in R2. It is faster and has room for 9.5 GB, but Cloudflare asks for a payment card. Without it, there is room for about 4 GB.
 4. Press **Open the key page**. On Cloudflare, press **Continue to summary**, **Create Token** and **Copy**. Paste the key into the plugin.
-5. Choose a Master Password and **save the recovery key**. If you lose both, nobody can open your notes on the server.
+5. Choose a Master Password and **download the recovery key**. If you lose both, nobody can open your notes on the server.
 
 **On your other devices,** install the plugin and connect with the address of your server and your Master Password.
 
 ## Good to know
 
 - If a note was changed on two devices, the newer version is used. The other one goes to the recovery folder, where the settings list it.
+- If a file gets damaged on the server, your vault keeps its good copy. A device that still has exactly the same version repairs the server by itself. Otherwise the plugin asks you after a minute.
 - When many files disappear at once, the plugin asks before it deletes them elsewhere.
 - It does not sync `.obsidian` (settings, themes and plugins), other hidden files, and files over 100 MB.
 - The settings say when a newer version of your server is ready. **Update** installs it, and your notes are not touched.

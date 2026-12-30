@@ -112,3 +112,16 @@ export interface Server {
 
 /** Asked before many files are removed at once. */
 export interface Question { side: 'server' | 'device'; count: number; examples: string[] }
+
+/** Something on the server that cannot be read any more, and that no device has repaired so far. */
+export interface Damage {
+  id: string;
+  path: string;
+  kind: Kind;
+  /** Not even its name can be read. */
+  unknown: boolean;
+  /** When the copy on this device was last changed, or null if there is none. */
+  mine: number | null;
+  /** The other devices had their time to repair it, so the person may be asked. */
+  ask: boolean;
+}

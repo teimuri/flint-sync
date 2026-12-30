@@ -10,6 +10,7 @@ import { SettingsTab } from './settings';
 import type { NewServer } from './setup/newVault';
 import { type Newest, newestServer } from './setup/package';
 import { StateStore } from './stateStore';
+import { DamageModal } from './damage';
 import { VaultDisk } from './vaultDisk';
 
 /** Through Obsidian, because a web page may not ask other servers. */
@@ -29,6 +30,7 @@ export default class FlintSyncPlugin extends Plugin {
   disk!: VaultDisk;
   private bar: HTMLElement | null = null;
   private question: AskModal | null = null;
+  private damaged: DamageModal | null = null;
   /** Problems the user has been told about. Phones have no status bar, so a message says it. */
   private told = new Set<string>();
   /** Lets the settings page follow along while it is open. */
@@ -110,6 +112,7 @@ export default class FlintSyncPlugin extends Plugin {
     return new Runner(engine, server, {
       status: (s) => { this.show(s); if (s.state === 'synced') this.tell(); if (s.state === 'stopped') new Notice(`Flint Sync: ${s.message}`, 15_000); },
       question: () => this.ask(),
+      damage: () => this.askDamage(),
     });
   }
 
@@ -156,7 +159,10 @@ export default class FlintSyncPlugin extends Plugin {
   }
 
   private tell(): void {
-    const problems = this.runner?.engine.problems ?? new Map<string, string>();
+    const engine = this.runner?.engine;
+    // Damage has a window of its own, and often another device repairs it before that is needed.
+    const damaged = new Set([...(engine?.damage.values() ?? [])].map((d) => d.path));
+    const problems = [...(engine?.problems ?? [])].filter(([path]) => !damaged.has(path));
     const fresh = [...problems].filter(([path, why]) => !this.told.has(`${path}\n${why}`));
     this.told = new Set([...problems].map(([path, why]) => `${path}\n${why}`));
     const first = fresh[0];
@@ -173,6 +179,12 @@ export default class FlintSyncPlugin extends Plugin {
       if (remove !== null) void this.runner?.answer(remove);
     });
     this.question.open();
+  }
+
+  private askDamage(): void {
+    if (!this.runner || this.damaged) return;
+    this.damaged = new DamageModal(this.app, this.runner, () => { this.damaged = null; });
+    this.damaged.open();
   }
 
   get status(): Status {
