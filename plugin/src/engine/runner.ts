@@ -1,6 +1,7 @@
 /** Decides when to sync: soon after a change here, at once after a change elsewhere, and now and then in any case. */
 import { type Engine, ServerWentBackError } from './engine';
 import { type FlintServer, ServerError, SignedOutError } from './server';
+import { MAX_BATCH_OPS } from '../../../shared/limits';
 import type { Question } from './types';
 
 export type State = 'starting' | 'synced' | 'syncing' | 'offline' | 'waiting' | 'error' | 'stopped' | 'paused';
@@ -61,10 +62,21 @@ export class Runner {
     this.soon(0);
   }
 
+  /** Deletes items in Flint's Trash for good, a few at a time. Syncing waits meanwhile. */
+  async purge(ids: string[], progress: (ids: string[], done: number) => void): Promise<void> {
+    await this.alone(async () => {
+      for (let i = 0; i < ids.length; i += MAX_BATCH_OPS) { const some = ids.slice(i, i + MAX_BATCH_OPS); await this.server.purge(some); progress(some, i + some.length); }
+    });
+  }
+
   /** Repairs damaged items the way the person decided. Syncing waits meanwhile. */
   async repair(choices: { id: string; how: 'mine' | 'remove' }[]): Promise<void> {
+    await this.alone(async () => { for (const c of choices) await this.engine.repair(c.id, c.how); });
+  }
+
+  private async alone(what: () => Promise<void>): Promise<void> {
     while (this.running) await this.running;
-    const work = (async () => { for (const c of choices) await this.engine.repair(c.id, c.how); })();
+    const work = what();
     const over = work.then(() => {}, () => {}).then(() => { this.running = null; this.soon(0); });
     this.running = over;
     await work.finally(() => over);

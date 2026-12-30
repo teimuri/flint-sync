@@ -164,11 +164,24 @@ export class VaultDisk implements Disk {
     return to;
   }
 
+  async recoverySize(): Promise<{ count: number; size: number }> {
+    const { adapter } = this.app.vault;
+    const all = { count: 0, size: 0 };
+    for (const k of await this.kept(Infinity)) { all.count++; all.size += (await adapter.stat(k.file))?.size ?? 0; }
+    return all;
+  }
+  async emptyRecovery(): Promise<void> { await this.tidy(Infinity); }
+
+  /** Deletes a file the way the person chose in Obsidian's settings. */
+  async discard(file: TFile): Promise<void> {
+    const { fileManager, vault } = this.app;
+    if (fileManager.trashFile) await fileManager.trashFile(file); else await vault.trash(file, true);
+  }
+
   /** Removes copies older than a month. Only touches folders that are named like the ones above. */
-  async tidy(): Promise<void> {
+  async tidy(oldest = Date.now() - KEEP_DAYS * 86_400_000): Promise<void> {
     const { adapter } = this.app.vault;
     if (!await adapter.exists(RECOVERY)) return;
-    const oldest = Date.now() - KEEP_DAYS * 86_400_000;
     for (const day of (await adapter.list(RECOVERY)).folders) {
       if (/^\d{4}-\d\d-\d\d$/.test(baseOf(day)) && Date.parse(`${baseOf(day)}T23:59:59`) < oldest) await adapter.rmdir(day, true);
     }

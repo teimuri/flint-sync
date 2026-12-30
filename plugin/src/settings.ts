@@ -7,6 +7,7 @@ import { FlintServer } from './engine/server';
 import { AddressModal, ShareModal } from './setup/addressModal';
 import { CreateModal } from './setup/createModal';
 import { message } from './setup/parts';
+import { StorageModal } from './storage/storageModal';
 import { UpdateModal } from './setup/updateModal';
 
 export class SettingsTab extends PluginSettingTab {
@@ -54,6 +55,8 @@ export class SettingsTab extends PluginSettingTab {
 
     new Setting(el).setName('Pause').setDesc('Nothing is sent or received on this device while this is on.')
       .addToggle((t) => t.setValue(plugin.paused).onChange((v) => void plugin.setPaused(v)));
+    new Setting(el).setName('Storage').setDesc('What takes up space on your server and in this vault, and how to clear it.')
+      .addButton((b) => b.setButtonText('Open').onClick(() => new StorageModal(plugin).open()));
     new Setting(el).setName('Recovery folder').setDesc('Older versions that syncing replaced or deleted on this device.')
       .addButton((b) => b.setButtonText('Open').onClick(() => new RecoveryModal(this.app, plugin.disk).open()));
     new Setting(el).setName('Flint server').setDesc(account.server)

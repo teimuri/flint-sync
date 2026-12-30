@@ -20,7 +20,7 @@ import { decryptItem, encryptItem } from '../../../src/lib/crypto';
 import { download, upload } from './files';
 import { type Placed, baseOf, depth, dirOf, editedAt, fileName, isHidden, isSafeName, join, keyOf, kindOf, mimeFor, nameOf, numbered, parentsOf, pathsOf } from './paths';
 import { ServerError, SignedOutError } from './server';
-import { type Base, ChangedError, type Disk, type Damage, type Kind, type Meta, type Question, type Remote, type Server, type Stat, type StateChange, type Store } from './types';
+import { type Base, ChangedError, type Disk, type Damage, type Kind, type Meta, type Question, type Remote, type Server, type Stat, type StateChange, type Trashed, type Store } from './types';
 
 type Bytes = Uint8Array<ArrayBuffer>;
 
@@ -132,6 +132,17 @@ export class Engine {
 
   get newest(): number { return this.cursor; }
   get count(): number { return [...this.bases.values()].filter((b) => b.kind !== 'folder').length; }
+
+  /** What is in Flint's Trash, as far as this device knows. */
+  trashed(): Trashed[] { return [...this.remotes.values()].filter((r) => r.trashedAt !== null).map((r) => ({ id: r.id, kind: r.meta.kind, size: r.meta.kind === 'file' ? (r.meta.size ?? 0) : 0 })); }
+  /** The checksums of files, with the time and size they belong to. */
+  fingerprints(): Map<string, { hash: string; mtime: number; size: number }> {
+    return new Map([...this.bases.values()].filter((b) => b.kind === 'file' && b.path && !b.writing).map((b) => [b.path, { hash: b.hash, mtime: b.mtime, size: b.size }]));
+  }
+  /** The person has agreed to delete this file here, so it is not asked about again when it is gone. */
+  expect(path: string, yes: boolean): void {
+    for (const b of this.bases.values()) if (b.kind !== 'folder' && b.path === path) { if (yes) this.approved.add(b.id); else this.approved.delete(b.id); }
+  }
 
   async load(): Promise<void> {
     if (this.loaded) return;

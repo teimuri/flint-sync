@@ -8,6 +8,7 @@ import { type Account, FlintServer, type Http, connect, keyOfAccount, parse, sen
 import type { StatusResponse } from '../../shared/api';
 import { sameOwner } from '../../src/lib/cloudflare';
 import { deviceId, loadAccount, loadCloudflareKey, loadNewServer, loadNextAddress, saveAccount, saveCloudflareKey, saveNewServer, saveNextAddress } from './secrets';
+import { StorageModal } from './storage/storageModal';
 import { SettingsTab } from './settings';
 import type { NewServer } from './setup/newVault';
 import { type Newest, newestServer } from './setup/package';
@@ -68,6 +69,7 @@ export default class FlintSyncPlugin extends Plugin {
     this.bar = this.addStatusBarItem();
     this.addCommand({ id: 'sync-now', name: 'Sync now', callback: () => this.syncNow() });
     this.addCommand({ id: 'pause', name: 'Pause or continue syncing', callback: () => void this.setPaused(!this.paused) });
+    this.addCommand({ id: 'storage', name: 'Show storage', callback: () => new StorageModal(this).open() });
     this.registerObsidianProtocolHandler('flint-sync', (p) => void this.invited(p.server ?? ''));
     this.show();
 

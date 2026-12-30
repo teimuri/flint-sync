@@ -124,8 +124,11 @@ export class FlintServer implements Server {
   async completeBlob(blob: number): Promise<void> { await this.call('POST', `blobs/${blob}/complete`, {}); }
   async getChunk(blob: number, index: number): Promise<Uint8Array<ArrayBuffer>> { return new Uint8Array(await this.call('GET', `blobs/${blob}/${index}`)); }
 
+  async storage(): Promise<StorageResponse> { return parse(await this.call('GET', 'storage')); }
+  /** Deletes items for good. The server only does so with those that are still in the Trash. */
+  async purge(ids: string[]): Promise<void> { await this.call('POST', 'items/purge', { ids, from: this.device }); }
   /** Whether the server keeps files in R2, which its updates need permission for. */
-  async usesR2(): Promise<boolean> { return !!parse<StorageResponse>(await this.call('GET', 'storage')).bucket; }
+  async usesR2(): Promise<boolean> { return !!(await this.storage()).bucket; }
   async version(): Promise<string> { return parse<StatusResponse>(await send(this.http, this.account.server, '', 'GET', 'status')).version ?? '0.0.0'; }
 
   /** The connection on which the server says at once that something changed. */

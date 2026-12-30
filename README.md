@@ -45,6 +45,7 @@ Turn off Obsidian Sync, iCloud and any other sync for the vault first. Two at th
 - It does not sync `.obsidian` (settings, themes and plugins), other hidden files, and files over 100 MB.
 - The settings say when a newer version of your server is ready. **Update** installs it, and your notes are not touched.
 - The address of your server has a random code in it, so nobody finds it by guessing. **Get a new address** in the settings replaces it. Your notes stay where they are, and your other devices only need the new address.
+- **Storage** in the settings shows what takes up space on your server and in your vault, finds the largest files, equal files and files that no note uses, and empties the Trash. Nothing is deleted before you say so.
 - On a computer, everything goes through the proxy of your system if there is one. A proxy that asks for a password does not work.
 
 ## What it connects to

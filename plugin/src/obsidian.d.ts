@@ -24,6 +24,8 @@ declare module 'obsidian' {
     createFolder(path: string): Promise<TFolder>;
     createBinary(path: string, data: ArrayBuffer, options?: DataWriteOptions): Promise<TFile>;
     modifyBinary(file: TFile, data: ArrayBuffer, options?: DataWriteOptions): Promise<void>;
+    cachedRead(file: TFile): Promise<string>;
+    trash(file: TAbstractFile, system: boolean): Promise<void>;
     process(file: TFile, change: (text: string) => string, options?: DataWriteOptions): Promise<string>;
     rename(file: TAbstractFile, path: string): Promise<void>;
     delete(file: TAbstractFile, force?: boolean): Promise<void>;
@@ -35,11 +37,16 @@ declare module 'obsidian' {
   export class WorkspaceLeaf { view: View }
   export class Workspace {
     onLayoutReady(callback: () => void): void;
+    openLinkText(link: string, from: string, newLeaf?: boolean): Promise<void>;
     iterateAllLeaves(callback: (leaf: WorkspaceLeaf) => void): void;
   }
   export class App {
     vault: Vault;
     workspace: Workspace;
+    /** Links that lead somewhere: note, then file, then how often. */
+    metadataCache: { resolvedLinks: Record<string, Record<string, number>> };
+    /** `trashFile` since 1.6.6. */
+    fileManager: { trashFile?(file: TAbstractFile): Promise<void> };
     loadLocalStorage(key: string): unknown;
     saveLocalStorage(key: string, value: unknown): void;
     /** Since 1.11.4. */

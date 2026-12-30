@@ -110,6 +110,9 @@ export interface Server {
   getChunk(blob: number, index: number): Promise<Uint8Array<ArrayBuffer>>;
 }
 
+/** Something in Flint's Trash. The size of a note is not known, so it is 0. */
+export interface Trashed { id: string; kind: Kind; size: number }
+
 /** Asked before many files are removed at once. */
 export interface Question { side: 'server' | 'device'; count: number; examples: string[] }
 
