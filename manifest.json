@@ -1,0 +1,10 @@
+{
+  "id": "flint-sync",
+  "name": "Flint Sync",
+  "version": "0.2.0",
+  "minAppVersion": "1.5.0",
+  "description": "Sync your vault between your devices through your own free server. End-to-end encrypted.",
+  "author": "teimuri",
+  "authorUrl": "https://github.com/teimuri",
+  "isDesktopOnly": false
+}
